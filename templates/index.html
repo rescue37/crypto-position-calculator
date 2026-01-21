@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Crypto Position Size Calculator</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
+  </head>
+  <body>
+    <div class="bg"></div>
+    <main class="wrap">
+      <header class="header">
+        <div class="brand">
+          <div class="logo" aria-hidden="true">∑</div>
+          <div>
+            <div class="title">Crypto Position Size</div>
+            <div class="subtitle">Risk-based sizing with leverage + margin</div>
+          </div>
+        </div>
+        <div class="pill">Local Web App</div>
+      </header>
+
+      <section class="grid">
+        <section class="card">
+          <h2>Inputs</h2>
+          <p class="muted">
+            Enter your trade setup. We’ll size your position based on your risk per trade.
+          </p>
+
+          <form id="calcForm" class="form" autocomplete="off">
+            <div class="row">
+              <div class="field">
+                <label for="symbol">Symbol</label>
+                <input id="symbol" name="symbol" placeholder="BTCUSDT" value="BTCUSDT" />
+              </div>
+              <div class="field">
+                <label for="leverage">Leverage (x)</label>
+                <input id="leverage" name="leverage" type="number" min="0" step="0.01" value="10" />
+              </div>
+            </div>
+
+            <div class="row">
+              <div class="field">
+                <label for="account_balance">Account balance (quote)</label>
+                <input
+                  id="account_balance"
+                  name="account_balance"
+                  type="number"
+                  min="0"
+                  step="0.0001"
+                  placeholder="1000"
+                  value="1000"
+                />
+              </div>
+              <div class="field">
+                <label for="risk_percent">Risk per trade (%)</label>
+                <input
+                  id="risk_percent"
+                  name="risk_percent"
+                  type="number"
+                  min="0"
+                  max="99.99"
+                  step="0.01"
+                  placeholder="1"
+                  value="1"
+                />
+              </div>
+            </div>
+
+            <div class="row">
+              <div class="field">
+                <label for="entry_price">Entry price</label>
+                <input
+                  id="entry_price"
+                  name="entry_price"
+                  type="number"
+                  min="0"
+                  step="0.00000001"
+                  placeholder="42000"
+                  value="42000"
+                />
+              </div>
+              <div class="field">
+                <label for="stop_price">Stop-loss price</label>
+                <input
+                  id="stop_price"
+                  name="stop_price"
+                  type="number"
+                  min="0"
+                  step="0.00000001"
+                  placeholder="41000"
+                  value="41000"
+                />
+              </div>
+            </div>
+
+            <div class="actions">
+              <button class="btn" type="submit">
+                <span>Calculate</span>
+                <span class="btn-kbd">Enter</span>
+              </button>
+              <button class="btn ghost" id="resetBtn" type="button">Reset</button>
+            </div>
+
+            <div class="note">
+              Margin is an <strong>isolated</strong> approximation:
+              <span class="mono">margin ≈ notional / leverage</span>. Add buffers for fees + slippage.
+            </div>
+          </form>
+        </section>
+
+        <section class="card">
+          <h2>Results</h2>
+          <p class="muted">Calculated from your inputs. Values update when you press Calculate.</p>
+
+          <div id="errorBox" class="alert" role="alert" hidden></div>
+
+          <div class="results">
+            <div class="metric">
+              <div class="label">Direction</div>
+              <div class="value">
+                <span class="badge" id="direction">—</span>
+              </div>
+            </div>
+            <div class="metric">
+              <div class="label">Risk amount</div>
+              <div class="value" id="risk_amount">—</div>
+            </div>
+            <div class="metric">
+              <div class="label">Position size (coin)</div>
+              <div class="value" id="position_size">—</div>
+            </div>
+            <div class="metric">
+              <div class="label">Notional (entry)</div>
+              <div class="value" id="notional_value">—</div>
+            </div>
+            <div class="metric">
+              <div class="label">Required margin</div>
+              <div class="value" id="required_margin">—</div>
+            </div>
+          </div>
+
+          <div class="divider"></div>
+
+          <div class="mini">
+            <div class="mini-title">Quick sanity checks</div>
+            <ul class="mini-list" id="checks">
+              <li>—</li>
+            </ul>
+          </div>
+        </section>
+      </section>
+
+      <footer class="footer">
+        <span>Built for sizing, not financial advice.</span>
+      </footer>
+    </main>
+
+    <script>
+      const $ = (id) => document.getElementById(id);
+
+      function fmt(n, decimals = 4) {
+        if (typeof n !== "number" || !isFinite(n)) return "—";
+        return n.toLocaleString(undefined, {
+          minimumFractionDigits: 0,
+          maximumFractionDigits: decimals,
+        });
+      }
+
+      function coinFromSymbol(symbol) {
+        // Best-effort: BTCUSDT -> BTC, ETHUSD -> ETH, etc.
+        return symbol.replace(/(USDT|USD|BUSD|USDC)$/i, "") || symbol;
+      }
+
+      function setError(msg) {
+        const box = $("errorBox");
+        if (!msg) {
+          box.hidden = true;
+          box.textContent = "";
+          return;
+        }
+        box.hidden = false;
+        box.textContent = msg;
+      }
+
+      function updateChecks(inputs, result) {
+        const checks = $("checks");
+        const items = [];
+        const stopDist = Math.abs(inputs.entry_price - inputs.stop_price);
+        items.push(`Stop distance: ${fmt(stopDist, 8)}`);
+        items.push(`Notional / balance: ${fmt(result.notional_value / inputs.account_balance, 2)}×`);
+        items.push(`Margin % of balance: ${fmt((result.required_margin / inputs.account_balance) * 100, 2)}%`);
+        checks.innerHTML = items.map((t) => `<li>${t}</li>`).join("");
+      }
+
+      async function calculate(payload) {
+        const res = await fetch("/calculate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          throw new Error(data.error || "Calculation failed.");
+        }
+        return data;
+      }
+
+      function readPayload() {
+        const symbol = $("symbol").value.trim().toUpperCase();
+        return {
+          symbol,
+          leverage: Number($("leverage").value),
+          account_balance: Number($("account_balance").value),
+          risk_percent: Number($("risk_percent").value),
+          entry_price: Number($("entry_price").value),
+          stop_price: Number($("stop_price").value),
+        };
+      }
+
+      function render(data) {
+        const inputs = data.inputs;
+        const result = data.result;
+        const coin = coinFromSymbol(inputs.symbol);
+        const quote = (inputs.symbol.match(/(USDT|USD|BUSD|USDC)$/i) || [""])[0] || "QUOTE";
+
+        const dirEl = $("direction");
+        const dir = data.direction.toUpperCase();
+        dirEl.textContent = dir;
+        dirEl.classList.toggle("good", dir === "LONG");
+        dirEl.classList.toggle("bad", dir === "SHORT");
+
+        $("risk_amount").textContent = `${fmt(result.risk_amount, 4)} ${quote}`;
+        $("position_size").textContent = `${fmt(result.position_size, 8)} ${coin}`;
+        $("notional_value").textContent = `${fmt(result.notional_value, 4)} ${quote}`;
+        $("required_margin").textContent = `${fmt(result.required_margin, 4)} ${quote}`;
+
+        updateChecks(inputs, result);
+      }
+
+      $("calcForm").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        setError("");
+        try {
+          const data = await calculate(readPayload());
+          render(data);
+        } catch (err) {
+          setError(err.message || String(err));
+        }
+      });
+
+      $("resetBtn").addEventListener("click", () => {
+        $("symbol").value = "BTCUSDT";
+        $("leverage").value = 10;
+        $("account_balance").value = 1000;
+        $("risk_percent").value = 1;
+        $("entry_price").value = 42000;
+        $("stop_price").value = 41000;
+        setError("");
+        const dirEl = $("direction");
+        dirEl.textContent = "—";
+        dirEl.classList.remove("good", "bad");
+        $("risk_amount").textContent = "—";
+        $("position_size").textContent = "—";
+        $("notional_value").textContent = "—";
+        $("required_margin").textContent = "—";
+        $("checks").innerHTML = "<li>—</li>";
+      });
+    </script>
+  </body>
+</html>
+
